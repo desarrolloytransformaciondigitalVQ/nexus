@@ -1,6 +1,6 @@
-import os, re, json, math, time, shutil, hashlib, subprocess, threading, queue, unicodedata
-from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+import os, re, json, math, time, shutil, hashlib, subprocess, threading, unicodedata
+from collections import Counter, deque
+from difflib import SequenceMatcher
 from fastapi import FastAPI, UploadFile, File, Request, HTTPException
 from fastapi.responses import JSONResponse, FileResponse, Response
 import jwt
@@ -12,7 +12,8 @@ TENANT_ID = os.environ.get("TENANT_ID", "").strip()
 CLIENT_ID = os.environ.get("CLIENT_ID", "").strip()
 JWKS = jwt.PyJWKClient(f"https://login.microsoftonline.com/{TENANT_ID}/discovery/v2.0/keys")
 ENV = dict(os.environ, OMP_THREAD_LIMIT="1")
-Q = queue.Queue()
+TURNOS, TRABAJOS = deque(), {}  # los documentos se turnan página por página
+HAY = threading.Condition()
 ID = re.compile(r"^[0-9a-f]{16}$")
 ART = re.compile(
     r"^\W{0,3}(?:art[ií1l]culo|art\.)\s*"
@@ -80,7 +81,8 @@ def ocr(pdf, n, d):
     run("pdftoppm", "-r", "300", "-gray", "-png", "-f", str(n), "-l", str(n), "-singlefile", pdf, base)
     png = base + ".png"
     run("convert", png, "-deskew", "40%", "-normalize", png)
-    tsv = run("tesseract", png, "stdout", "-l", "spa", "--psm", "3", "tsv")
+    tsv = run("tesseract", png, "stdout", "--tessdata-dir", "/opt/tess", "-l", "spa", "--psm", "3",
+              "-c", "tessedit_create_tsv=1")
     os.remove(png)
     lineas, confs, clave = [], [], None
     for r in tsv.splitlines()[1:]:
@@ -99,30 +101,62 @@ def ocr(pdf, n, d):
     return "\n".join(lineas), (sum(confs) / len(confs) if confs else 0)
 
 
-def procesar(i):
-    d, pdf = dp(i), dp(i, "in.pdf")
-    m = leer_json(i, "meta.json")
-    total = int(re.search(r"Pages:\s+(\d+)", run("pdfinfo", pdf)).group(1))
-    if total > MAX_PAG:
-        raise Exception(f"Máximo {MAX_PAG} páginas")
-    m.update(fase="leyendo", total=total)
-    guardar(i, "meta.json", m)
-    candado = threading.Lock()
+def leer_pagina(i, n):
+    pdf = dp(i, "in.pdf")
+    texto = run("pdftotext", "-layout", "-f", str(n), "-l", str(n), pdf, "-")
+    conf = 100
+    if sum(ch.isalnum() for ch in texto) < 200 or es_escaneada(pdf, n):
+        texto, conf = ocr(pdf, n, dp(i))
+    run("pdftoppm", "-r", "100", "-jpeg", "-f", str(n), "-l", str(n), "-singlefile", pdf, dp(i, f"pg-{n}"))
+    return texto, conf
 
-    def pagina_texto(n):
-        texto = run("pdftotext", "-layout", "-f", str(n), "-l", str(n), pdf, "-")
-        conf = 100
-        if sum(ch.isalnum() for ch in texto) < 200 or es_escaneada(pdf, n):
-            texto, conf = ocr(pdf, n, d)
-        run("pdftoppm", "-r", "100", "-jpeg", "-f", str(n), "-l", str(n), "-singlefile", pdf, f"{d}/pg-{n}")
-        with candado:
-            m["hecho"] += 1
-            guardar(i, "meta.json", m)
-        return n, texto, conf
 
-    with ThreadPoolExecutor(max_workers=2) as ex:
-        paginas = list(ex.map(pagina_texto, range(1, total + 1)))
+def clave_linea(linea):
+    return re.sub(r"[^a-záéíóúñ]", "", linea.lower())
 
+
+def quitar_membretes(textos):
+    """Quita encabezados, pies y números de página que se repiten en las hojas."""
+    paginas = [[l for l in t.splitlines()] for t in textos]
+    bordes, grupos = [], []  # grupo = [clave, páginas donde aparece]
+    for p, lineas in enumerate(paginas):
+        llenas = [k for k, l in enumerate(lineas) if l.strip()]
+        borde = {}
+        for k in set(llenas[:14] + llenas[-10:]):
+            c = clave_linea(lineas[k])
+            if len(c) < 6 or ART.match(lineas[k]):
+                borde[k] = None
+                continue
+            for g in grupos:
+                if SequenceMatcher(None, c, g[0]).ratio() >= 0.8:
+                    break
+            else:
+                g = [c, set()]
+                grupos.append(g)
+            g[1].add(p)
+            borde[k] = g
+        bordes.append(borde)
+    minimo = max(3, int(len(paginas) * 0.4))
+    salida = []
+    for p, lineas in enumerate(paginas):
+        buenas = []
+        for k, l in enumerate(lineas):
+            if k in bordes[p]:
+                g, t = bordes[p][k], l.strip()
+                if g and len(g[1]) >= minimo:
+                    continue
+                if t and not any(ch.isalnum() for ch in t):
+                    continue
+                if t.isdigit() and abs(int(t) - (p + 1)) <= 5:
+                    continue
+            buenas.append(l)
+        salida.append("\n".join(buenas))
+    return salida
+
+
+def terminar(i, resultados):
+    textos = quitar_membretes([resultados[n][0] for n in sorted(resultados)])
+    paginas = [(n, textos[n - 1], resultados[n][1]) for n in sorted(resultados)]
     bloques, actual = [], None
     for n, texto, _ in paginas:
         for linea in texto.splitlines():
@@ -137,23 +171,49 @@ def procesar(i):
         bloques = [{"num": f"(página {n})", "pagina_ini": n, "pagina_fin": n, "texto": t}
                    for n, t, _ in paginas]
     guardar(i, "bloques.json", bloques)
+    m = leer_json(i, "meta.json")
     m.update(fase="listo", baja_confianza=[n for n, _, c in paginas if c < 80])
     guardar(i, "meta.json", m)
-    os.remove(pdf)
+    os.remove(dp(i, "in.pdf"))
+
+
+def fallar(i, error):
+    with HAY:
+        TRABAJOS.pop(i, None)
+    m = leer_json(i, "meta.json")
+    if m:
+        m.update(fase="error", error=str(error)[:300])
+        guardar(i, "meta.json", m)
 
 
 def worker():
     while True:
-        i = Q.get()
+        with HAY:
+            while not TURNOS:
+                HAY.wait()
+            i = TURNOS.popleft()
+            t = TRABAJOS.get(i)
+            if not t:
+                continue
+            n = t["pendientes"].popleft()
+            if t["pendientes"]:
+                TURNOS.append(i)  # al final de la fila: sigue otro documento
         try:
-            procesar(i)
-        except Exception as e:
-            m = leer_json(i, "meta.json")
-            if m:
-                m.update(fase="error", error=str(e)[:300])
+            resultado = leer_pagina(i, n)
+            with HAY:
+                if TRABAJOS.get(i) is not t:
+                    continue
+                t["listas"][n] = resultado
+                completo = len(t["listas"]) == t["total"]
+                m = leer_json(i, "meta.json")
+                m["hecho"] = len(t["listas"])
                 guardar(i, "meta.json", m)
-            if os.path.exists(dp(i, "in.pdf")):
-                os.remove(dp(i, "in.pdf"))
+                if completo:
+                    del TRABAJOS[i]
+            if completo:
+                terminar(i, t["listas"])
+        except Exception as e:
+            fallar(i, e)
 
 
 def limpiar():
@@ -166,7 +226,8 @@ def limpiar():
 
 
 os.makedirs(DATA, exist_ok=True)
-threading.Thread(target=worker, daemon=True).start()
+for _ in range(2):  # uno por CPU
+    threading.Thread(target=worker, daemon=True).start()
 threading.Thread(target=limpiar, daemon=True).start()
 
 # ---------- búsqueda local (BM25) ----------
@@ -248,9 +309,18 @@ def ingest(request: Request, file: UploadFile = File(...)):
     os.makedirs(dp(i), exist_ok=True)
     with open(dp(i, "in.pdf"), "wb") as f:
         f.write(data)
+    try:
+        total = int(re.search(r"Pages:\s+(\d+)", run("pdfinfo", dp(i, "in.pdf"))).group(1))
+        assert total <= MAX_PAG
+    except Exception:
+        shutil.rmtree(dp(i), ignore_errors=True)
+        raise HTTPException(400, f"PDF dañado, protegido o de más de {MAX_PAG} páginas")
     guardar(i, "meta.json", {"dueno": request.state.uid, "creado": time.time(),
-                             "fase": "en cola", "hecho": 0, "total": 0})
-    Q.put(i)
+                             "fase": "leyendo", "hecho": 0, "total": total})
+    with HAY:
+        TRABAJOS[i] = {"total": total, "pendientes": deque(range(1, total + 1)), "listas": {}}
+        TURNOS.append(i)
+        HAY.notify_all()
     return {"id": i}
 
 
