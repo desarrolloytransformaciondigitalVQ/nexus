@@ -1,7 +1,7 @@
 import os, re, glob, json, shutil, hashlib, subprocess, threading, queue, secrets, base64
 from concurrent.futures import ThreadPoolExecutor
 from fastapi import FastAPI, UploadFile, File, Request, HTTPException
-from fastapi.responses import JSONResponse, FileResponse
+from fastapi.responses import JSONResponse, FileResponse, Response
 import httpx
 import jwt
 
@@ -60,10 +60,15 @@ def auth_config():
     return {"tenantId": TENANT_ID, "clientId": CLIENT_ID}
 
 
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return Response(status_code=204)
+
+
 @app.middleware("http")
 async def auth(request: Request, call_next):
     path = request.url.path
-    if path in ("/health", "/", "/api/auth-config") or path.endswith(".png"):
+    if path in ("/health", "/", "/api/auth-config", "/favicon.ico") or path.endswith(".png"):
         return await call_next(request)
     if TENANT_ID and CLIENT_ID:
         claims = _verify_entra_bearer(request.headers.get("authorization", ""))
