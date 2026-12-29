@@ -7,10 +7,13 @@ services:
       - "127.0.0.1:8001:8000"
     env_file:
       - .env
-    volumes:
-      - ocr_data:/data
+    tmpfs:
+      - /data:size=512m
+      - /tmp:size=256m
+    networks:
+      - default
+      - asistente_default
 
-volumes:
-  ocr_data:
+networks:
+  asistente_default:
     external: true
-    name: n8n-acuerdos_ocr_data
