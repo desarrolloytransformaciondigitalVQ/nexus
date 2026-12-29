@@ -55,6 +55,11 @@ def _verify_entra_bearer(auth_header: str):
         return None
 
 
+
+@app.get("/logo-vq.png")
+def logo_vq():
+    return FileResponse("/app/logo-vq.png", media_type="image/png")
+
 @app.get("/api/auth-config")
 def auth_config():
     return {"tenantId": TENANT_ID, "clientId": CLIENT_ID}
