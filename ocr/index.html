@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
@@ -224,6 +224,51 @@
       border: 1px solid var(--vq-slate);
     }
   </style>
+  <script src="https://alcdn.msauth.net/browser/2.38.0/js/msal-browser.min.js"></script>
+  <script>
+  window.__nexusAuth = {
+    token: null,
+    account: null,
+    ready: (async () => {
+      try {
+        const cfg = await fetch("/api/auth-config").then(r => r.json());
+        if (!cfg.tenantId || !cfg.clientId || !window.msal) return;
+        const pca = new msal.PublicClientApplication({
+          auth: {
+            clientId: cfg.clientId,
+            authority: `https://login.microsoftonline.com/${cfg.tenantId}`,
+            redirectUri: `${window.location.origin}/`
+          },
+          cache: { cacheLocation: "sessionStorage" }
+        });
+        if (typeof pca.initialize === "function") await pca.initialize();
+        const res = await pca.handleRedirectPromise();
+        const acc = (res && res.account) || pca.getAllAccounts()[0];
+        if (!acc) {
+          await pca.loginRedirect({ scopes: ["openid", "profile", "email"] });
+          return;
+        }
+        const tok = await pca.acquireTokenSilent({ scopes: ["openid", "profile", "email"], account: acc });
+        window.__nexusAuth.account = acc;
+        window.__nexusAuth.token = tok.idToken;
+        const origFetch = window.fetch.bind(window);
+        window.fetch = (input, init = {}) => {
+          const url = typeof input === "string" ? input : input.url;
+          if (url.startsWith("/api/") && url !== "/api/auth-config" && window.__nexusAuth.token) {
+            const headers = new Headers(init.headers || {});
+            if (!headers.has("Authorization")) {
+              headers.set("Authorization", `Bearer ${window.__nexusAuth.token}`);
+            }
+            init = { ...init, headers };
+          }
+          return origFetch(input, init);
+        };
+      } catch (e) {
+        console.error("Error inicializando Entra ID:", e);
+      }
+    })()
+  };
+  </script>
 </head>
 <body>
   <header class="topbar">
@@ -272,6 +317,7 @@
 
     async function resolveLatestDocId() {
       try {
+      if (window.__nexusAuth?.ready) await window.__nexusAuth.ready;
         const r = await fetch("/api/docs");
         const d = await r.json();
         const list = Array.isArray(d) ? d : (d.docs || d.items || []);
@@ -387,3 +433,4 @@
   </script>
 </body>
 </html>
+
