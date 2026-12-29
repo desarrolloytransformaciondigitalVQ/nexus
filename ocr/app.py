@@ -3,12 +3,19 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import FastAPI, UploadFile, File, Request, HTTPException
 from fastapi.responses import JSONResponse, FileResponse
 import httpx
+import jwt
 
 DATA = "/data"
 USER = os.environ.get("APP_USER", "admin")
 PASS = os.environ.get("APP_PASS", "")
 KEY = os.environ.get("OPENAI_API_KEY", "")
 MODEL = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
+TENANT_ID = os.environ.get("TENANT_ID", "").strip()
+CLIENT_ID = os.environ.get("CLIENT_ID", "").strip()
+JWKS_URL = f"https://login.microsoftonline.com/{TENANT_ID}/discovery/v2.0/keys" if TENANT_ID else ""
+_JWKS_CLIENT = None
+_JWKS_LOCK = threading.Lock()
+
 ENV = dict(os.environ, OMP_THREAD_LIMIT="1")
 LOCK = threading.RLock()
 Q = queue.Queue()
@@ -17,11 +24,54 @@ ID = re.compile(r'^[0-9a-f]{16}$')
 app = FastAPI()
 
 
+def _get_jwks_client():
+    global _JWKS_CLIENT
+    if not JWKS_URL:
+        return None
+    if _JWKS_CLIENT is None:
+        with _JWKS_LOCK:
+            if _JWKS_CLIENT is None:
+                _JWKS_CLIENT = jwt.PyJWKClient(JWKS_URL)
+    return _JWKS_CLIENT
+
+
+def _verify_entra_bearer(auth_header: str):
+    if not TENANT_ID or not CLIENT_ID:
+        return None
+    if not auth_header.lower().startswith("bearer "):
+        return None
+    token = auth_header.split(" ", 1)[1].strip()
+    try:
+        client = _get_jwks_client()
+        signing_key = client.get_signing_key_from_jwt(token).key
+        return jwt.decode(
+            token,
+            signing_key,
+            algorithms=["RS256"],
+            audience=CLIENT_ID,
+            issuer=f"https://login.microsoftonline.com/{TENANT_ID}/v2.0",
+        )
+    except Exception:
+        return None
+
+
+@app.get("/api/auth-config")
+def auth_config():
+    return {"tenantId": TENANT_ID, "clientId": CLIENT_ID}
+
+
 @app.middleware("http")
 async def auth(request: Request, call_next):
-    return await call_next(request)
-    if request.url.path == "/health":
+    path = request.url.path
+    if path in ("/health", "/", "/api/auth-config") or path.endswith(".png"):
         return await call_next(request)
+    if TENANT_ID and CLIENT_ID:
+        claims = _verify_entra_bearer(request.headers.get("authorization", ""))
+        if not claims:
+            return JSONResponse({"error": "no autorizado (Entra ID)"}, status_code=401)
+        request.state.user = claims
+        return await call_next(request)
+
     ok = False
     h = request.headers.get("authorization", "")
     if h.lower().startswith("basic "):
