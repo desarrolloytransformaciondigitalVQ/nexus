@@ -7,7 +7,7 @@ import jwt
 
 DATA = "/data"  # tmpfs: vive en memoria, no en el volumen
 TTL = 60 * 60
-MAX_MB, MAX_PAG = 50, 400
+MAX_MB, MAX_PAG = 50, 1000
 TENANT_ID = os.environ.get("TENANT_ID", "").strip()
 CLIENT_ID = os.environ.get("CLIENT_ID", "").strip()
 JWKS = jwt.PyJWKClient(f"https://login.microsoftonline.com/{TENANT_ID}/discovery/v2.0/keys")
