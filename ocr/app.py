@@ -12,7 +12,7 @@ TENANT_ID = os.environ.get("TENANT_ID", "").strip()
 CLIENT_ID = os.environ.get("CLIENT_ID", "").strip()
 JWKS = jwt.PyJWKClient(f"https://login.microsoftonline.com/{TENANT_ID}/discovery/v2.0/keys")
 ENV = dict(os.environ, OMP_THREAD_LIMIT="1")
-DPI, DESKEW, TESSDIR = "300", True, "/opt/tess"
+DPI, DESKEW, TESSDIR = "220", False, "/opt/tess"
 TURNOS, TRABAJOS = deque(), {}  # los documentos se turnan página por página
 HAY = threading.Condition()
 ID = re.compile(r"^[0-9a-f]{16}$")
