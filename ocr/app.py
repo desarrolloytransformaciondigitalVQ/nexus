@@ -117,10 +117,11 @@ def clave_linea(linea):
 
 
 def quitar_membretes(textos):
-    """Quita encabezados, pies y números de página que se repiten en las hojas."""
-    paginas = [[l for l in t.splitlines()] for t in textos]
-    bordes, grupos = [], []  # grupo = [clave, páginas donde aparece]
+    paginas = [t.splitlines() for t in textos]
+    bordes, activos = [], []
     for p, lineas in enumerate(paginas):
+        # olvida las líneas que salieron en una sola página hace más de 10
+        activos = [g for g in activos if len(g[1]) > 1 or p - g[2] <= 10]
         llenas = [k for k, l in enumerate(lineas) if l.strip()]
         borde = {}
         for k in set(llenas[:14] + llenas[-10:]):
@@ -128,12 +129,18 @@ def quitar_membretes(textos):
             if len(c) < 6 or ART.match(lineas[k]):
                 borde[k] = None
                 continue
-            for g in grupos:
-                if SequenceMatcher(None, c, g[0]).ratio() >= 0.8:
+            lc = len(c)
+            for g in activos:
+                lg = len(g[0])
+                if 2 * min(lc, lg) < 0.8 * (lc + lg):
+                    continue
+                sm = g[3]
+                sm.set_seq1(c)
+                if sm.quick_ratio() >= 0.8 and sm.ratio() >= 0.8:
                     break
             else:
-                g = [c, set()]
-                grupos.append(g)
+                g = [c, set(), p, SequenceMatcher(None, "", c)]
+                activos.append(g)
             g[1].add(p)
             borde[k] = g
         bordes.append(borde)
@@ -153,7 +160,6 @@ def quitar_membretes(textos):
             buenas.append(l)
         salida.append("\n".join(buenas))
     return salida
-
 
 def terminar(i, resultados):
     textos = quitar_membretes([resultados[n][0] for n in sorted(resultados)])
