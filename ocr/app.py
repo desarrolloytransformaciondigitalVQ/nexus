@@ -161,6 +161,7 @@ def quitar_membretes(textos):
         salida.append("\n".join(buenas))
     return salida
 
+
 def terminar(i, resultados):
     textos = quitar_membretes([resultados[n][0] for n in sorted(resultados)])
     paginas = [(n, textos[n - 1], resultados[n][1]) for n in sorted(resultados)]
@@ -205,7 +206,9 @@ def worker():
                 continue
             n = t["pendientes"].popleft()
             if not t["pendientes"]:
-                TURNOS.popleft()  # ya se repartieron todas sus páginas: sigue el siguiente documento
+                TURNOS.popleft()  # ya se repartieron todas sus páginas
+            else:
+                TURNOS.rotate(-1)  # pasa al siguiente documento: se leen todos a la vez
         try:
             resultado = leer_pagina(i, n)
             with HAY:
@@ -340,10 +343,8 @@ def docs():
 @app.get("/api/docs/{i}")
 def estado(i: str, request: Request):
     m = propio(i, request)
-    r = {k: m.get(k) for k in ("fase", "hecho", "total", "error")}
-    with HAY:
-        r["antes"] = list(TURNOS).index(i) if i in TURNOS else 0
-    return r
+    return {k: m.get(k) for k in ("fase", "hecho", "total", "error")}
+
 
 @app.get("/api/pagina/{i}/{n}")
 def pagina(i: str, n: int, request: Request):
