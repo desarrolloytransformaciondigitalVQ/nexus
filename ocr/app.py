@@ -12,6 +12,7 @@ TENANT_ID = os.environ.get("TENANT_ID", "").strip()
 CLIENT_ID = os.environ.get("CLIENT_ID", "").strip()
 JWKS = jwt.PyJWKClient(f"https://login.microsoftonline.com/{TENANT_ID}/discovery/v2.0/keys")
 ENV = dict(os.environ, OMP_THREAD_LIMIT="1")
+DPI, DESKEW, TESSDIR = "300", True, "/opt/tess"
 TURNOS, TRABAJOS = deque(), {}  # los documentos se turnan página por página
 HAY = threading.Condition()
 ID = re.compile(r"^[0-9a-f]{16}$")
@@ -78,10 +79,10 @@ def es_escaneada(pdf, n):
 
 def ocr(pdf, n, d):
     base = f"{d}/ocr-{n}"
-    run("pdftoppm", "-r", "300", "-gray", "-png", "-f", str(n), "-l", str(n), "-singlefile", pdf, base)
+    run("pdftoppm", "-r", DPI, "-gray", "-png", "-f", str(n), "-l", str(n), "-singlefile", pdf, base)
     png = base + ".png"
-    run("convert", png, "-deskew", "40%", "-normalize", png)
-    tsv = run("tesseract", png, "stdout", "--tessdata-dir", "/opt/tess", "-l", "spa", "--psm", "3",
+    run("convert", png, *(["-deskew", "40%"] if DESKEW else []), "-normalize", png)
+    tsv = run("tesseract", png, "stdout", "--tessdata-dir", TESSDIR, "-l", "spa", "--psm", "3",
               "-c", "tessedit_create_tsv=1")
     os.remove(png)
     lineas, confs, clave = [], [], None
@@ -191,13 +192,14 @@ def worker():
         with HAY:
             while not TURNOS:
                 HAY.wait()
-            i = TURNOS.popleft()
+            i = TURNOS[0]
             t = TRABAJOS.get(i)
-            if not t:
+            if not t or not t["pendientes"]:
+                TURNOS.popleft()
                 continue
             n = t["pendientes"].popleft()
-            if t["pendientes"]:
-                TURNOS.append(i)  # al final de la fila: sigue otro documento
+            if not t["pendientes"]:
+                TURNOS.popleft()  # ya se repartieron todas sus páginas: sigue el siguiente documento
         try:
             resultado = leer_pagina(i, n)
             with HAY:
@@ -332,8 +334,10 @@ def docs():
 @app.get("/api/docs/{i}")
 def estado(i: str, request: Request):
     m = propio(i, request)
-    return {k: m.get(k) for k in ("fase", "hecho", "total", "error")}
-
+    r = {k: m.get(k) for k in ("fase", "hecho", "total", "error")}
+    with HAY:
+        r["antes"] = list(TURNOS).index(i) if i in TURNOS else 0
+    return r
 
 @app.get("/api/pagina/{i}/{n}")
 def pagina(i: str, n: int, request: Request):
