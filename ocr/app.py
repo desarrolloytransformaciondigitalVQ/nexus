@@ -234,7 +234,7 @@ def limpiar():
 
 
 os.makedirs(DATA, exist_ok=True)
-for _ in range(2):  # uno por CPU
+for _ in range(os.cpu_count() or 2):  # uno por CPU
     threading.Thread(target=worker, daemon=True).start()
 threading.Thread(target=limpiar, daemon=True).start()
 
