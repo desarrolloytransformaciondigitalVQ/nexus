@@ -49,7 +49,7 @@ $("ingestForm").onsubmit = async e => {
       const d = await (await api(`/api/docs/${id}`)).json();
       if (d.fase === "listo") break;
       if (d.fase === "error") throw new Error(d.error);
-            estado.textContent = d.antes > 0 ? `En cola: hay ${d.antes} documento(s) antes del tuyo...` : `Leyendo página ${d.hecho} de ${d.total}...`;      estado.textContent = d.antes > 0 ? `En cola: hay ${d.antes} documento(s) antes del tuyo...` : `Leyendo página ${d.hecho} de ${d.total}...`;
+            estado.textContent = d.antes > 0 ? `En cola: hay ${d.antes} documento(s) antes del tuyo...` : `Leyendo página ${d.hecho} de ${d.total}... (${Math.floor(d.segundos / 60)} min ${d.segundos % 60} s)`;      estado.textContent = d.antes > 0 ? `En cola: hay ${d.antes} documento(s) antes del tuyo...` : `Leyendo página ${d.hecho} de ${d.total}... (${Math.floor(d.segundos / 60)} min ${d.segundos % 60} s)`;
       await new Promise(ok => setTimeout(ok, 2000));
     }
     docId = id; boton.disabled = false;

@@ -181,6 +181,7 @@ def terminar(i, resultados):
     guardar(i, "bloques.json", bloques)
     m = leer_json(i, "meta.json")
     m.update(fase="listo", baja_confianza=[n for n, _, c in paginas if c < 80])
+    m["segundos"] = round(time.time() - m["creado"])
     guardar(i, "meta.json", m)
     os.remove(dp(i, "in.pdf"))
 
@@ -253,7 +254,7 @@ def tokens(t):
     return [w[:6] for w in re.findall(r"[a-z0-9]+", t) if w not in VACIAS and len(w) > 1]
 
 
-def buscar(bloques, pedido):
+def buscar_palabras(bloques, pedido):
     docs = [Counter(tokens(b["texto"])) for b in bloques]
     media = sum(sum(d.values()) for d in docs) / len(docs) or 1
     df = Counter(w for d in docs for w in d)
@@ -275,6 +276,49 @@ def buscar(bloques, pedido):
         for s, k in sorted(puntajes, reverse=True)[:12]:
             mejores[k] = max(s, mejores.get(k, 0))
     return [bloques[k] for k in sorted(mejores, key=mejores.get, reverse=True)]
+TEMAS = [(r"industria y comercio|\bica\b", r"industria y comercio"), (r"bomber", r"bomber"),
+         (r"avisos|tableros", r"avisos y tableros"), (r"retenci", r"retenci"), (r"sancion", r"sancion")]
+ENCABEZADO = re.compile(r"^\s*(LIBRO|PARTE|T[IÍ]TULO|CAP[IÍ]TULO)\b")
+
+
+def llano(t):
+    t = unicodedata.normalize("NFKD", t.lower()).encode("ascii", "ignore").decode()
+    return " ".join(t.split())
+
+
+def por_capitulos(bloques):
+    nivel, pendiente, pag, salida, actual = {}, [], 1, [], None
+    for b in bloques:
+        lineas = b["texto"].splitlines()
+        corte = next((k for k, l in enumerate(lineas) if ENCABEZADO.match(l)), len(lineas))
+        cuerpo, cola = lineas[:corte], lineas[corte:]
+        if any(l.strip() for l in cuerpo):
+            salida.append({**b, "texto": "\n".join(pendiente + cuerpo),
+                           "pagina_ini": min(pag, b["pagina_ini"]) if pendiente else b["pagina_ini"],
+                           "titulo": " ".join(cuerpo[:2]),
+                           "ruta": " ".join(nivel[k] for k in "lptc" if k in nivel)})
+            pendiente = []
+        for l in cola:  # título o capítulo: pertenece a los artículos que siguen
+            m = ENCABEZADO.match(l)
+            if m:
+                actual = llano(m[1])[0]
+                for menor in "lptc"["lptc".index(actual):]:
+                    nivel.pop(menor, None)
+                nivel[actual] = l.strip()
+            elif l.strip():
+                nivel[actual] = (nivel[actual] + " " + l.strip())[:200]
+        if cola:
+            pendiente += cola
+            pag = b["pagina_fin"]
+    return salida
+
+
+def buscar(bloques, pedido):
+    temas = [titulo for clave, titulo in TEMAS if re.search(clave, llano(pedido))]
+    if not temas:
+        return buscar_palabras(bloques, pedido)
+    return [a for a in por_capitulos(bloques)
+            if any(re.search(t, llano(a["ruta"] + " " + a["titulo"])) for t in temas)]
 
 
 # ---------- rutas ----------
@@ -343,7 +387,8 @@ def docs():
 @app.get("/api/docs/{i}")
 def estado(i: str, request: Request):
     m = propio(i, request)
-    return {k: m.get(k) for k in ("fase", "hecho", "total", "error")}
+    return {**{k: m.get(k) for k in ("fase", "hecho", "total", "error")},
+            "segundos": m.get("segundos") or round(time.time() - m["creado"])}
 
 
 @app.get("/api/pagina/{i}/{n}")
